@@ -45,6 +45,7 @@
   <label>Bitiş <input type="text" name="bit" placeholder="gg.aa.yyyy" value="{{ bit|date:'d.m.Y' }}"></label>
   <button type="submit">Göster</button>
   <button type="button" class="ikincil dugme" onclick="window.print()">Yazdır</button>
+  <a class="dugme ikincil" href="{% url 'malzeme_excel' %}?cari={{ cari.pk }}{% if bas %}&bas={{ bas|date:'d.m.Y' }}{% endif %}{% if bit %}&bit={{ bit|date:'d.m.Y' }}{% endif %}" title="Bu tedarikçiden alınan tüm malzemeler: miktar, birim fiyat, tutar">{% ikon "indir" "kucuk" %}Malzeme listesi (Excel)</a>
   <a class="dugme ikincil" href="{% url 'dashboard' %}?cari={{ cari.pk }}">{% ikon "geri" "kucuk" %}Genel bakış</a>
 </form>
 {% if aylar|length > 1 %}

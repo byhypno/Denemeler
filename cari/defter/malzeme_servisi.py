@@ -8,6 +8,7 @@ from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
+from django.db.models import Q
 
 from . import metin
 from .models import Belge, BelgeKalem, Malzeme
@@ -150,3 +151,131 @@ def birlestir(kaynak, hedef):
 
 def yuzde_metni(yuzde) -> str:
     return f"{yuzde}".replace(".", ",")
+
+
+# ---------------------------------------------------------------- Dışarı aktarma (Excel)
+KALEM_TURLERI = (Belge.Tur.ALIS_FISI, Belge.Tur.ALIS_FATURASI, Belge.Tur.IADE)
+
+
+def kalem_dokumu(cari=None, bas=None, bit=None, kategori=None):
+    """Fiş kalemlerinin düz listesi (iptal edilmemiş alış fişi/faturası ve iade). Eskiden yeniye.
+    Her satır: tarih, cari, tur, iade, evrak_no, harici_no, malzeme, kategori, miktar, birim, fiyat_kurus (Decimal), tutar_kurus."""
+    qs = (BelgeKalem.objects.filter(belge__iptal=False, belge__tur__in=KALEM_TURLERI)
+          .select_related("belge", "belge__cari", "malzeme", "malzeme__kategori"))
+    if cari is not None:
+        qs = qs.filter(belge__cari=cari)
+    if bas:
+        qs = qs.filter(belge__tarih__gte=bas)
+    if bit:
+        qs = qs.filter(belge__tarih__lte=bit)
+    if kategori == "yok":
+        qs = qs.filter(Q(malzeme__isnull=True) | Q(malzeme__kategori__isnull=True))
+    elif kategori:
+        qs = qs.filter(malzeme__kategori_id=kategori)
+    satirlar = []
+    for k in sorted(qs, key=lambda k: (k.belge.tarih, k.belge_id, k.sira, k.pk)):
+        b, m = k.belge, k.malzeme
+        satirlar.append({
+            "tarih": b.tarih, "cari": b.cari.unvan, "tur": b.get_tur_display(), "iade": b.tur == Belge.Tur.IADE,
+            "evrak_no": b.evrak_no, "harici_no": b.harici_evrak_no,
+            "malzeme": (m.ad if m else k.aciklama), "kategori": (m.kategori.ad if m and m.kategori else ""),
+            "miktar": Decimal(k.miktar), "birim": k.birim or (m.birim if m else ""), "fiyat_kurus": birim_fiyat(k), "tutar_kurus": k.tutar_kurus})
+    return satirlar
+
+
+def malzeme_ozeti(satirlar):
+    """Aynı malzemenin satırlarını toplar: alınan/iade/net miktar ve tutar, ortalama-son-en düşük-en yüksek alış fiyatı, ilk-son tarih,
+    tedarikçiler. Türkçe alfabe sırasıyla."""
+    gruplar = {}
+    for r in satirlar:
+        gruplar.setdefault(metin.katla(r["malzeme"]), []).append(r)
+    ozet = []
+    for rows in gruplar.values():
+        alis = [r for r in rows if not r["iade"]]
+        iade = [r for r in rows if r["iade"]]
+        a_mik = sum((r["miktar"] for r in alis), Decimal(0))
+        a_tut = sum(r["tutar_kurus"] for r in alis)
+        fiyatlar = [r["fiyat_kurus"] for r in alis]
+        birimler = [r["birim"] for r in rows if r["birim"]]
+        ozet.append({
+            "malzeme": rows[0]["malzeme"], "kategori": next((r["kategori"] for r in rows if r["kategori"]), ""),
+            "birim": max(set(birimler), key=birimler.count) if birimler else "",
+            "alis_sayisi": len(alis), "alis_miktar": a_mik, "alis_tutar_kurus": a_tut,
+            "iade_miktar": sum((r["miktar"] for r in iade), Decimal(0)), "iade_tutar_kurus": sum(r["tutar_kurus"] for r in iade),
+            "ort_fiyat_kurus": (Decimal(a_tut) / a_mik).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) if a_mik else None,
+            "son_fiyat_kurus": fiyatlar[-1] if fiyatlar else None,
+            "en_dusuk_kurus": min(fiyatlar) if fiyatlar else None, "en_yuksek_kurus": max(fiyatlar) if fiyatlar else None,
+            "ilk_tarih": min(r["tarih"] for r in rows), "son_tarih": max(r["tarih"] for r in rows),
+            "tedarikciler": ", ".join(metin.turkce_sirala({r["cari"] for r in rows})),
+        })
+    return metin.turkce_sirala(ozet, anahtar=lambda o: o["malzeme"])
+
+
+def kalem_xlsx(satirlar, baslik="Malzeme listesi") -> bytes:
+    """İki sayfa: 'Malzeme özeti' (malzeme başına toplam/fiyatlar) ve 'Tüm kalemler' (fiş fiş ayrıntı). Tutarlar tam kuruş."""
+    from io import BytesIO
+
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    from .odeme_listesi import PARA_BICIMI, _lira, _yaz
+
+    def basliklar(ws, satir, metinler):
+        for i, b in enumerate(metinler, start=1):
+            _yaz(ws, satir, i, b, kalin=True, doldur="DDE6F0")
+
+    def sayi(ws, satir, sutun, deger, bicim):
+        h = ws.cell(row=satir, column=sutun, value=deger)
+        h.number_format = bicim
+        return h
+
+    MIKTAR = "#,##0.###"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Malzeme özeti"
+    _yaz(ws, 1, 1, baslik, kalin=True)
+    ws["A1"].font = Font(bold=True, size=13)
+    ozet = malzeme_ozeti(satirlar)
+    basliklar(ws, 3, ["Malzeme", "Kategori", "Birim", "Alış sayısı", "Alınan miktar", "Alınan tutar (₺)", "Ortalama birim fiyat (₺)", "Son birim fiyat (₺)",
+                      "En düşük fiyat (₺)", "En yüksek fiyat (₺)", "İade miktar", "İade tutar (₺)", "Net miktar", "Net tutar (₺)",
+                      "İlk tarih", "Son tarih", "Tedarikçi"])
+    r = 4
+    for o in ozet:
+        _yaz(ws, r, 1, o["malzeme"]); _yaz(ws, r, 2, o["kategori"]); _yaz(ws, r, 3, o["birim"])
+        ws.cell(row=r, column=4, value=o["alis_sayisi"])
+        sayi(ws, r, 5, o["alis_miktar"], MIKTAR)
+        sayi(ws, r, 6, _lira(o["alis_tutar_kurus"]), PARA_BICIMI)
+        for sut, anahtar in ((7, "ort_fiyat_kurus"), (8, "son_fiyat_kurus"), (9, "en_dusuk_kurus"), (10, "en_yuksek_kurus")):
+            if o[anahtar] is not None:
+                sayi(ws, r, sut, Decimal(o[anahtar]) / 100, "#,##0.00##")
+        sayi(ws, r, 11, o["iade_miktar"], MIKTAR)
+        sayi(ws, r, 12, _lira(o["iade_tutar_kurus"]), PARA_BICIMI)
+        sayi(ws, r, 13, o["alis_miktar"] - o["iade_miktar"], MIKTAR)
+        sayi(ws, r, 14, _lira(o["alis_tutar_kurus"] - o["iade_tutar_kurus"]), PARA_BICIMI)
+        sayi(ws, r, 15, o["ilk_tarih"], "DD.MM.YYYY"); sayi(ws, r, 16, o["son_tarih"], "DD.MM.YYYY")
+        _yaz(ws, r, 17, o["tedarikciler"])
+        r += 1
+    _yaz(ws, r, 1, "TOPLAM", kalin=True)
+    sayi(ws, r, 6, _lira(sum(o["alis_tutar_kurus"] for o in ozet)), PARA_BICIMI).font = Font(bold=True)
+    sayi(ws, r, 12, _lira(sum(o["iade_tutar_kurus"] for o in ozet)), PARA_BICIMI).font = Font(bold=True)
+    sayi(ws, r, 14, _lira(sum(o["alis_tutar_kurus"] - o["iade_tutar_kurus"] for o in ozet)), PARA_BICIMI).font = Font(bold=True)
+    ws.freeze_panes = "B4"
+    for i, g in enumerate([40, 18, 8, 10, 14, 16, 18, 16, 16, 16, 12, 14, 12, 16, 12, 12, 36], start=1):
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = g
+
+    wk = wb.create_sheet("Tüm kalemler")
+    basliklar(wk, 1, ["Tarih", "Tedarikçi", "Tür", "Fiş / evrak no", "Tedarikçi evrak no", "Malzeme", "Kategori", "Miktar", "Birim", "Birim fiyat (₺)", "Tutar (₺)"])
+    for n, k in enumerate(satirlar, start=2):
+        sayi(wk, n, 1, k["tarih"], "DD.MM.YYYY")
+        _yaz(wk, n, 2, k["cari"]); _yaz(wk, n, 3, k["tur"]); _yaz(wk, n, 4, k["evrak_no"]); _yaz(wk, n, 5, k["harici_no"])
+        _yaz(wk, n, 6, k["malzeme"]); _yaz(wk, n, 7, k["kategori"])
+        sayi(wk, n, 8, k["miktar"], MIKTAR); _yaz(wk, n, 9, k["birim"])
+        sayi(wk, n, 10, k["fiyat_kurus"] / 100, "#,##0.00##")
+        sayi(wk, n, 11, _lira(-k["tutar_kurus"] if k["iade"] else k["tutar_kurus"]), PARA_BICIMI)    # iade eksi görünür
+    wk.freeze_panes = "A2"
+    wk.auto_filter.ref = f"A1:K{max(len(satirlar) + 1, 2)}"
+    for i, g in enumerate([12, 30, 14, 14, 18, 40, 18, 12, 8, 16, 16], start=1):
+        wk.column_dimensions[wk.cell(row=1, column=i).column_letter].width = g
+    cikti = BytesIO()
+    wb.save(cikti)
+    return cikti.getvalue()

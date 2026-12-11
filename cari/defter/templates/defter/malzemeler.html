@@ -30,6 +30,19 @@
 </section>
 {% endif %}
 
+<section class="kart yazdirma-gizle">
+  <h2>Excel'e aktar</h2>
+  <p class="not">Alınan tüm malzemeleri fiyat ve adetleriyle Excel'e alın: <b>Malzeme özeti</b> sayfasında her malzeme tek satır (toplam miktar, toplam tutar, ortalama / son / en düşük / en yüksek fiyat, tedarikçiler),
+    <b>Tüm kalemler</b> sayfasında fiş fiş ayrıntı. Tedarikçi seçmezseniz hepsi gelir.</p>
+  <form class="filtre" method="get" action="{% url 'malzeme_excel' %}">
+    <label>Tedarikçi <select name="cari"><option value="">Tüm tedarikçiler</option>{% for c in cariler %}<option value="{{ c.pk }}">{{ c.unvan }}</option>{% endfor %}</select></label>
+    <label>Başlangıç <input type="date" name="bas"></label>
+    <label>Bitiş <input type="date" name="bit"></label>
+    <label>Kategori <select name="kategori"><option value="">Tümü</option><option value="yok">Kategorisiz</option>{% for k in kategoriler %}<option value="{{ k.pk }}">{{ k.ad }}</option>{% endfor %}</select></label>
+    <button type="submit">{% ikon "indir" "kucuk" %}Excel'e aktar</button>
+  </form>
+</section>
+
 <form class="filtre" method="get" role="search">
   <label class="ara-kutu">Ara <input type="search" name="q" value="{{ q }}" placeholder="malzeme veya kategori adı…" autocomplete="off"></label>
   <label>Kategori

@@ -3,13 +3,14 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib import messages
+from django.http import HttpResponse
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from . import malzeme_servisi as ms
 from . import metin
-from .models import Malzeme, MalzemeKategori
+from .models import Cari, Malzeme, MalzemeKategori
 from .yetki import var_mi, yetki_gerekli
 
 SIRALAR = {"ad": "Ada göre", "zam": "Son zam oranına göre", "son": "Son alış tarihine göre", "tutar": "Toplam alış tutarına göre"}
@@ -114,7 +115,41 @@ def malzemeler(request):
         "kategoriler": kategoriler, "toplam": tum, "kategorisiz": sum(1 for m in tumu if not m.kategori_id),
         "son_zamlar": son_zamlar[:5], "zam_sayisi": len(son_zamlar), "zam_gun": ZAM_PENCERE_GUN,
         "toplam_tutar": sum(o["toplam_kurus"] for o in ozet.values()), "sayfa": "malzemeler", "yazabilir": var_mi(request.user, "veri_gir"),
+        "cariler": metin.turkce_sirala(Cari.objects.all(), lambda c: c.unvan),
     })
+
+
+def _tarih(deger):
+    """'2026-03-05' ya da '05.03.2026' -> date; boş/geçersiz -> None."""
+    from datetime import datetime
+    for bicim in ("%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            d = datetime.strptime((deger or "").strip(), bicim).date()
+            return d if 2000 <= d.year <= 2100 else None
+        except ValueError:
+            continue
+    return None
+
+
+@yetki_gerekli("goruntule")
+def malzeme_excel(request):
+    """Fiş kalemlerinin Excel dökümü: malzeme özeti + tüm kalemler. Süzgeçler: cari, tarih aralığı, kategori (hepsi isteğe bağlı)."""
+    cari = Cari.objects.filter(pk=metin.guvenli_int(request.GET.get("cari"))).first() if metin.guvenli_int(request.GET.get("cari")) is not None else None
+    bas, bit = _tarih(request.GET.get("bas")), _tarih(request.GET.get("bit"))
+    if bas and bit and bas > bit:
+        bas, bit = bit, bas
+    kategori = request.GET.get("kategori", "")
+    kategori = kategori if kategori == "yok" else (metin.guvenli_int(kategori) or "")
+    satirlar = ms.kalem_dokumu(cari, bas, bit, kategori or None)
+    kapsam = [cari.unvan if cari else "Tüm tedarikçiler"]
+    if bas or bit:
+        kapsam.append((f"{bas:%d.%m.%Y}" if bas else "…") + " – " + (f"{bit:%d.%m.%Y}" if bit else "…"))
+    icerik = ms.kalem_xlsx(satirlar, "Malzeme listesi · " + " · ".join(kapsam))
+    ad_parca = metin.katla(cari.unvan) if cari else "tum_tedarikciler"
+    ad_parca = "".join(c if c.isalnum() and c.isascii() else "_" for c in ad_parca).strip("_")[:40] or "liste"
+    yanit = HttpResponse(icerik, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    yanit["Content-Disposition"] = f'attachment; filename="malzeme_listesi_{ad_parca}_{date.today():%Y%m%d}.xlsx"'
+    return yanit
 
 
 @yetki_gerekli("goruntule", "veri_gir")
