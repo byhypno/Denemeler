@@ -79,7 +79,7 @@ class ExcelTests(Temel):
         wb, r = self.get(cari=self.a.pk)
         self.assertIn("spreadsheetml", r["Content-Type"])
         self.assertRegex(r["Content-Disposition"], r'filename="malzeme_listesi_eroz_hirdavat_\d{8}\.xlsx"')
-        self.assertEqual(wb.sheetnames, ["Malzeme özeti", "Tüm kalemler"])
+        self.assertEqual(wb.sheetnames, ["Tedarikçiye göre", "Malzeme özeti", "Tüm kalemler"])
         ozet = {row[0].value: row for row in wb["Malzeme özeti"].iter_rows(min_row=4) if row[0].value and row[0].value != "TOPLAM"}
         v = ozet["Vida 4x40"]                                   # satır hücreleri 0 tabanlı: A=0
         self.assertEqual(v[3].value, 2)                         # ERÖZ'den 2 alış
@@ -88,6 +88,31 @@ class ExcelTests(Temel):
         self.assertAlmostEqual(float(v[12].value), 130.0)       # net miktar: 150 - 20 (iade)
         self.assertAlmostEqual(float(v[13].value), 285.0)       # net tutar: 325 - 40 (iade)
         self.assertNotIn("BAŞKA", str(v[16].value))             # diğer tedarikçi karışmadı
+
+    def test_tedarikciye_gore_sayfasi_gruplu_ve_toplamli(self):
+        wb, _ = self.get()
+        ws = wb["Tedarikçiye göre"]
+        satirlar = [[c.value for c in row] for row in ws.iter_rows(min_row=4)]
+        def bul(ad): return [r for r in satirlar if r[0] == ad]
+        # BAŞKA TEDARİKÇİ önce (Türkçe sıra: B < E): yalnızca kendi malzemesi
+        ilk = next(r for r in satirlar if r[0])
+        self.assertEqual(ilk[0], "BAŞKA TEDARİKÇİ")
+        b = [r for r in satirlar if r[0] == "BAŞKA TEDARİKÇİ" and r[1]]
+        self.assertEqual([(r[1], float(r[5])) for r in b], [("Vida 4x40", 10.0)])
+        e = {r[1]: r for r in satirlar if r[0] == "ERÖZ HIRDAVAT" and r[1]}
+        self.assertEqual(set(e), {"Vida 4x40", "Pense"})
+        self.assertAlmostEqual(float(e["Vida 4x40"][6]), 325.0)                          # ERÖZ'ün vidası: 200 + 125
+        self.assertAlmostEqual(float(e["Vida 4x40"][14]), 285.0)                         # net (iade düşülmüş)
+        ara = next(r for r in satirlar if r[0] == "ERÖZ HIRDAVAT toplamı")
+        self.assertAlmostEqual(float(ara[6]), 325.0 + 300.0)                              # vida + pense alış
+        self.assertAlmostEqual(float(ara[14]), 325.0 + 300.0 - 40.0)
+        genel = next(r for r in satirlar if r[0] == "GENEL TOPLAM")
+        self.assertAlmostEqual(float(genel[6]), 325.0 + 300.0 + 30.0)
+
+    def test_tum_kalemler_tedarikciye_gore_sirali(self):
+        wb, _ = self.get()
+        adlar = [r[1] for r in wb["Tüm kalemler"].iter_rows(min_row=2, values_only=True)]
+        self.assertEqual(adlar, sorted(adlar, key=lambda a: a.replace("İ", "i").lower()))
 
     def test_tum_kalemlerde_iade_eksi_ve_sayilar_gercek_sayi(self):
         wb, _ = self.get()

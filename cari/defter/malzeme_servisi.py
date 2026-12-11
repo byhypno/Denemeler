@@ -212,7 +212,8 @@ def malzeme_ozeti(satirlar):
 
 
 def kalem_xlsx(satirlar, baslik="Malzeme listesi") -> bytes:
-    """İki sayfa: 'Malzeme özeti' (malzeme başına toplam/fiyatlar) ve 'Tüm kalemler' (fiş fiş ayrıntı). Tutarlar tam kuruş."""
+    """Üç sayfa: 'Tedarikçiye göre' (her tedarikçinin malzemeleri, altında tedarikçi toplamı), 'Malzeme özeti' (malzeme başına, tüm tedarikçiler) ve
+    'Tüm kalemler' (fiş fiş ayrıntı, tedarikçiye göre sıralı). Tutarlar tam kuruş."""
     from io import BytesIO
 
     import openpyxl
@@ -263,9 +264,53 @@ def kalem_xlsx(satirlar, baslik="Malzeme listesi") -> bytes:
     for i, g in enumerate([40, 18, 8, 10, 14, 16, 18, 16, 16, 16, 12, 14, 12, 16, 12, 12, 36], start=1):
         ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = g
 
+    wt = wb.create_sheet("Tedarikçiye göre", 0)
+    _yaz(wt, 1, 1, baslik, kalin=True)
+    wt["A1"].font = Font(bold=True, size=13)
+    basliklar(wt, 3, ["Tedarikçi", "Malzeme", "Kategori", "Birim", "Alış sayısı", "Alınan miktar", "Alınan tutar (₺)", "Ortalama birim fiyat (₺)",
+                      "Son birim fiyat (₺)", "En düşük fiyat (₺)", "En yüksek fiyat (₺)", "İade miktar", "İade tutar (₺)", "Net miktar", "Net tutar (₺)",
+                      "İlk tarih", "Son tarih"])
+    r = 4
+    ara_dolgu = PatternFill("solid", fgColor="F1F5F9")
+    genel_alis = genel_iade = 0
+    for cari_adi in metin.turkce_sirala({k["cari"] for k in satirlar}):
+        o_liste = malzeme_ozeti([k for k in satirlar if k["cari"] == cari_adi])
+        for o in o_liste:
+            _yaz(wt, r, 1, cari_adi); _yaz(wt, r, 2, o["malzeme"]); _yaz(wt, r, 3, o["kategori"]); _yaz(wt, r, 4, o["birim"])
+            wt.cell(row=r, column=5, value=o["alis_sayisi"])
+            sayi(wt, r, 6, o["alis_miktar"], MIKTAR)
+            sayi(wt, r, 7, _lira(o["alis_tutar_kurus"]), PARA_BICIMI)
+            for sut, anahtar in ((8, "ort_fiyat_kurus"), (9, "son_fiyat_kurus"), (10, "en_dusuk_kurus"), (11, "en_yuksek_kurus")):
+                if o[anahtar] is not None:
+                    sayi(wt, r, sut, Decimal(o[anahtar]) / 100, "#,##0.00##")
+            sayi(wt, r, 12, o["iade_miktar"], MIKTAR)
+            sayi(wt, r, 13, _lira(o["iade_tutar_kurus"]), PARA_BICIMI)
+            sayi(wt, r, 14, o["alis_miktar"] - o["iade_miktar"], MIKTAR)
+            sayi(wt, r, 15, _lira(o["alis_tutar_kurus"] - o["iade_tutar_kurus"]), PARA_BICIMI)
+            sayi(wt, r, 16, o["ilk_tarih"], "DD.MM.YYYY"); sayi(wt, r, 17, o["son_tarih"], "DD.MM.YYYY")
+            r += 1
+        alis = sum(o["alis_tutar_kurus"] for o in o_liste)
+        iade = sum(o["iade_tutar_kurus"] for o in o_liste)
+        genel_alis += alis
+        genel_iade += iade
+        for c in range(1, 18):
+            wt.cell(row=r, column=c).fill = ara_dolgu
+        _yaz(wt, r, 1, f"{cari_adi} toplamı", kalin=True, doldur="F1F5F9")
+        wt.cell(row=r, column=5, value=sum(o["alis_sayisi"] for o in o_liste)).font = Font(bold=True)
+        for sut, deger in ((7, alis), (13, iade), (15, alis - iade)):
+            sayi(wt, r, sut, _lira(deger), PARA_BICIMI).font = Font(bold=True)
+        r += 2
+    if satirlar:
+        _yaz(wt, r, 1, "GENEL TOPLAM", kalin=True)
+        for sut, deger in ((7, genel_alis), (13, genel_iade), (15, genel_alis - genel_iade)):
+            sayi(wt, r, sut, _lira(deger), PARA_BICIMI).font = Font(bold=True)
+    wt.freeze_panes = "C4"
+    for i, g in enumerate([34, 40, 18, 8, 10, 14, 16, 18, 16, 16, 16, 12, 14, 12, 16, 12, 12], start=1):
+        wt.column_dimensions[wt.cell(row=1, column=i).column_letter].width = g
+
     wk = wb.create_sheet("Tüm kalemler")
     basliklar(wk, 1, ["Tarih", "Tedarikçi", "Tür", "Fiş / evrak no", "Tedarikçi evrak no", "Malzeme", "Kategori", "Miktar", "Birim", "Birim fiyat (₺)", "Tutar (₺)"])
-    for n, k in enumerate(satirlar, start=2):
+    for n, k in enumerate(sorted(satirlar, key=lambda x: metin.katla(x["cari"])), start=2):          # tedarikçiye göre, içinde tarih sırası korunur
         sayi(wk, n, 1, k["tarih"], "DD.MM.YYYY")
         _yaz(wk, n, 2, k["cari"]); _yaz(wk, n, 3, k["tur"]); _yaz(wk, n, 4, k["evrak_no"]); _yaz(wk, n, 5, k["harici_no"])
         _yaz(wk, n, 6, k["malzeme"]); _yaz(wk, n, 7, k["kategori"])
